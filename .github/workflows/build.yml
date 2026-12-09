@@ -2,7 +2,9 @@ name: SonarQube Cloud - TP5
 
 on:
   push:
-    branches: [main]
+    branches: [main, development]
+  pull_request:
+    branches: [main, development]
   workflow_dispatch:
 
 permissions:
@@ -10,12 +12,11 @@ permissions:
 
 jobs:
   analyze:
-    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     env:
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
       SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
       SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+      RUN_SONAR: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,6 +32,9 @@ jobs:
           java-version: '21'
 
       - name: Configurar SonarScanner
+        if: env.RUN_SONAR == 'true'
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         shell: pwsh
         run: |
           foreach ($name in 'SONAR_TOKEN', 'SONAR_PROJECT_KEY', 'SONAR_ORGANIZATION') {
@@ -38,15 +42,18 @@ jobs:
               throw "Falta configurar $name en GitHub Actions."
             }
           }
-          dotnet tool install dotnet-sonarscanner --tool-path "$env:RUNNER_TEMP/scanner"
+          dotnet tool update --global dotnet-sonarscanner --version 12.1.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Analizar y publicar cobertura
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         shell: pwsh
         run: |
-          $scanner = "$env:RUNNER_TEMP/scanner/dotnet-sonarscanner.exe"
-          & $scanner begin "/k:$env:SONAR_PROJECT_KEY" "/o:$env:SONAR_ORGANIZATION" "/d:sonar.token=$env:SONAR_TOKEN" "/d:sonar.host.url=https://sonarcloud.io" "/d:sonar.cs.opencover.reportsPaths=**/TestResults/**/coverage.opencover.xml" "/d:sonar.exclusions=**/bin/**,**/obj/**,**/Migrations/**"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:RUN_SONAR -eq 'true') {
+            dotnet sonarscanner begin "/k:$env:SONAR_PROJECT_KEY" "/o:$env:SONAR_ORGANIZATION" "/d:sonar.token=$env:SONAR_TOKEN" "/d:sonar.host.url=https://sonarcloud.io" "/d:sonar.cs.opencover.reportsPaths=**/TestResults/**/coverage.opencover.xml" "/d:sonar.exclusions=**/bin/**,**/obj/**,**/Migrations/**"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           dotnet build Dsw2025Tpi.sln --no-incremental
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet test Dsw2025Tpi.sln --no-build --collect "XPlat Code Coverage" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
@@ -54,5 +61,7 @@ jobs:
           if (-not (Get-ChildItem tests -Recurse -Filter coverage.opencover.xml)) {
             throw 'Coverlet no generó reportes OpenCover.'
           }
-          & $scanner end "/d:sonar.token=$env:SONAR_TOKEN"
-          exit $LASTEXITCODE
+          if ($env:RUN_SONAR -eq 'true') {
+            dotnet sonarscanner end "/d:sonar.token=$env:SONAR_TOKEN"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
