@@ -1,0 +1,58 @@
+name: SonarQube Cloud - TP5
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+      SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configurar SonarScanner
+        shell: pwsh
+        run: |
+          foreach ($name in 'SONAR_TOKEN', 'SONAR_PROJECT_KEY', 'SONAR_ORGANIZATION') {
+            if (-not [Environment]::GetEnvironmentVariable($name)) {
+              throw "Falta configurar $name en GitHub Actions."
+            }
+          }
+          dotnet tool install dotnet-sonarscanner --tool-path "$env:RUNNER_TEMP/scanner"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Analizar y publicar cobertura
+        shell: pwsh
+        run: |
+          $scanner = "$env:RUNNER_TEMP/scanner/dotnet-sonarscanner.exe"
+          & $scanner begin "/k:$env:SONAR_PROJECT_KEY" "/o:$env:SONAR_ORGANIZATION" "/d:sonar.token=$env:SONAR_TOKEN" "/d:sonar.host.url=https://sonarcloud.io" "/d:sonar.cs.opencover.reportsPaths=**/TestResults/**/coverage.opencover.xml" "/d:sonar.exclusions=**/bin/**,**/obj/**,**/Migrations/**"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build Dsw2025Tpi.sln --no-incremental
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test Dsw2025Tpi.sln --no-build --collect "XPlat Code Coverage" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Get-ChildItem tests -Recurse -Filter coverage.opencover.xml)) {
+            throw 'Coverlet no generó reportes OpenCover.'
+          }
+          & $scanner end "/d:sonar.token=$env:SONAR_TOKEN"
+          exit $LASTEXITCODE
